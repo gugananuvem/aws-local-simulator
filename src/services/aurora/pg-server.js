@@ -618,9 +618,22 @@ class PgServer {
       if (!seen.has(key)) { seen.add(key); candidates.push(key); }
     }
     if (!candidates.length) {
-      const bare = lower.match(/\bpg_([a-z_][a-z0-9_]*)\b/);
-      if (bare && !SKIP.has(bare[1])) candidates.push('pg_' + bare[1]);
+      // busca pg_<tabela> apenas na cláusula FROM/JOIN (evita pegar pg_catalog do SELECT)
+      const fromIdx = lower.search(/\bfrom\b/);
+      const fromClause = fromIdx >= 0 ? lower.slice(fromIdx) : lower;
+      const bareRe = /\bpg_([a-z_][a-z0-9_]*)\b/g;
+      let bm;
+      while ((bm = bareRe.exec(fromClause)) !== null) {
+        if (bm[1] === 'catalog' || SKIP.has(bm[1])) continue;
+        candidates.push('pg_' + bm[1]);
+        break;
+      }
     }
+
+    // remove tabelas de JOIN puro: nunca são a tabela principal
+    const JOIN_HELPERS = new Set(['pg_description', 'pg_attrdef', 'pg_depend', 'pg_rewrite', 'pg_am', 'pg_collation', 'pg_inherits', 'pg_shdescription']);
+    const mainCandidates = candidates.filter((c) => !JOIN_HELPERS.has(c));
+    const effective = mainCandidates.length ? mainCandidates : candidates;
 
     // funções de privilégio: has_table_privilege / has_schema_privilege / has_database_privilege
     if (/has_(table|schema|database)_privilege\s*\(/.test(lower)) {
@@ -665,8 +678,8 @@ class PgServer {
       'information_schema.columns': ['ordinal_position', 'column_default', 'is_nullable', 'data_type', 'character_maximum_length', 'character_octet_length', 'numeric_precision', 'numeric_precision_radix', 'numeric_scale', 'datetime_precision', 'interval_type', 'is_identity', 'identity_generation', 'is_updatable', 'udt_name', 'udt_schema'],
       'information_schema.schemata': ['catalog_name', 'schema_name', 'schema_owner', 'sql_path']
     };
-    let pool = candidates.filter((c) => !HELPERS.has(c));
-    if (!pool.length) pool = candidates;
+    let pool = effective.filter((c) => !HELPERS.has(c));
+    if (!pool.length) pool = effective;
     let table = null; let bestScore = -1;
     for (const cand of pool) {
       const cols = SCORE[cand] || [];
