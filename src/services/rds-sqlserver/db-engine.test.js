@@ -489,6 +489,39 @@ describe('DbEngine (RDS SQL Server)', () => {
     }
   });
 
+  test('EXEC sp_tables devolve tabelas e views do catalogo para o getTables do JDBC', () => {
+    const comTradutor = new DbEngine(dataDir, new SqlTranslator());
+    try {
+      comTradutor.execute('principal', `
+        CREATE TABLE [dbo].[TB_A] ([Id] INT);
+        CREATE VIEW [dbo].[VW_A] AS SELECT 1 AS x;
+      `);
+
+      const todos = comTradutor.execute(
+        'principal',
+        'EXEC sp_tables @P0, @P1, @P2, @P3',
+        ['%', null, null, null]
+      );
+      expect(todos.columns.map((coluna) => coluna.name)).toEqual([
+        'TABLE_QUALIFIER', 'TABLE_OWNER', 'TABLE_NAME', 'TABLE_TYPE', 'REMARKS'
+      ]);
+      expect(todos.rows).toEqual([
+        expect.objectContaining({ TABLE_OWNER: 'dbo', TABLE_NAME: 'TB_A', TABLE_TYPE: 'TABLE' }),
+        expect.objectContaining({ TABLE_OWNER: 'dbo', TABLE_NAME: 'VW_A', TABLE_TYPE: 'VIEW' })
+      ]);
+
+      const filtrado = comTradutor.execute(
+        'principal',
+        'EXEC sp_tables @P0, @P1, @P2, @P3',
+        ['TB_A', null, null, null]
+      );
+      expect(filtrado.rows).toHaveLength(1);
+      expect(filtrado.rows[0].TABLE_NAME).toBe('TB_A');
+    } finally {
+      comTradutor.close();
+    }
+  });
+
   test('registra ADD CONSTRAINT FOREIGN KEY do script do SSMS', () => {
     const comTradutor = new DbEngine(dataDir, new SqlTranslator());
     try {

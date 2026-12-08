@@ -1264,6 +1264,19 @@ describe('SqlTranslator - SQL Server (T-SQL) para SQLite', () => {
       expect(translator.translate('SELECT name FROM sys.all_objects')).toContain('FROM main.all_objects');
     });
 
+    test('traduz EXEC sp_tables do DatabaseMetaData.getTables', () => {
+      const traduzido = translator.translate('EXEC sp_tables  @P0 ,  @P1 ,  @P2 ,  @P3');
+
+      expect(traduzido).not.toMatch(/\bEXEC\b/i);
+      expect(traduzido).toContain('[TABLE_QUALIFIER]');
+      expect(traduzido).toContain('[TABLE_OWNER]');
+      expect(traduzido).toContain('[TABLE_NAME]');
+      expect(traduzido).toContain('[TABLE_TYPE]');
+      expect(traduzido).toContain('[REMARKS]');
+      expect(traduzido).toContain('FROM main.tables');
+      expect(traduzido).toContain('FROM main.views');
+    });
+
     test('traduz sys.numbered_procedures para o catalogo local', () => {
       expect(
         translator.translate('SELECT procedure_number FROM sys.numbered_procedures')

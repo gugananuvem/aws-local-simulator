@@ -142,7 +142,13 @@ function cabecalhoRpcSqlClient() {
 }
 
 /** Monta um LOGIN7 minimo mas valido para TDS 7.4. */
-function montarLogin7({ usuario = 'sa', senha = 'Senha123!', servidor = 'cluster-local', database = '' } = {}) {
+function montarLogin7({
+  usuario = 'sa',
+  senha = 'Senha123!',
+  servidor = 'cluster-local',
+  database = '',
+  packetSize = 4096
+} = {}) {
   const campos = [
     ['hostName', 'maquina-teste'],
     ['userName', usuario],
@@ -157,7 +163,7 @@ function montarLogin7({ usuario = 'sa', senha = 'Senha123!', servidor = 'cluster
 
   const cabecalho = Buffer.alloc(36);
   cabecalho.writeUInt32LE(0x74000004, 4); // TDS 7.4 (após o campo Length)
-  cabecalho.writeUInt32LE(4096, 8);
+  cabecalho.writeUInt32LE(packetSize, 8);
 
   const tabela = Buffer.alloc(campos.length * 4);
   let deslocamento = cabecalho.length + tabela.length;
@@ -507,6 +513,69 @@ describe('TdsServer', () => {
     });
 
     expect(dbEngine.execute).toHaveBeenCalledWith('msdb', 'SELECT 1', []);
+  });
+
+  test('LOGIN7 com PacketSize 8000 fragmenta respostas em pacotes de no maximo 4096', async () => {
+    const socket = await conectarNoServidor();
+    await coletar(socket, () => {
+      socket.write(buildPacket(TYPE.LOGIN7, montarLogin7({ packetSize: 8000 })));
+    });
+
+    const texto = 'x'.repeat(3000);
+    dbEngine.execute.mockImplementationOnce(() => ({
+      type: 'select',
+      columns: [{ name: 'valor', type: 'TEXT' }],
+      rows: [{ valor: texto }],
+      changes: 0
+    }));
+
+    const resposta = await coletar(socket, () => {
+      socket.write(buildPacket(TYPE.SQLBATCH, Buffer.from('SELECT valor FROM t', 'utf16le')));
+    });
+
+    const pacotes = [];
+    const partes = [];
+    let deslocamento = 0;
+    while (deslocamento < resposta.length) {
+      const cabecalho = parseHeader(resposta.subarray(deslocamento));
+      expect(cabecalho).not.toBeNull();
+      // O driver JDBC mantem o buffer em 4096 mesmo pedindo 8000 no LOGIN7.
+      expect(cabecalho.length).toBeLessThanOrEqual(4096);
+      pacotes.push(cabecalho);
+      partes.push(resposta.subarray(deslocamento + HEADER_SIZE, deslocamento + cabecalho.length));
+      deslocamento += cabecalho.length;
+    }
+
+    expect(pacotes.length).toBeGreaterThan(1);
+    expect(pacotes[pacotes.length - 1].end).toBe(true);
+    expect(pacotes.slice(0, -1).every((pacote) => !pacote.end)).toBe(true);
+    expect(Buffer.concat(partes).includes(Buffer.from(texto, 'utf16le'))).toBe(true);
+  });
+
+  test('_sendRaw limita pacotes ao tamanho inicial do cliente mesmo com sessao 8000', () => {
+    const escritos = [];
+    const socketFake = {
+      writable: true,
+      write: (bytes) => escritos.push(Buffer.from(bytes))
+    };
+    const sessao = { spid: 1, packetSize: 8000, packetId: 0 };
+    const payload = Buffer.alloc(6009, 0x41);
+
+    servidor._sendRaw(socketFake, sessao, TYPE.TABULAR, payload);
+
+    const resposta = Buffer.concat(escritos);
+    const pacotes = [];
+    let deslocamento = 0;
+    while (deslocamento < resposta.length) {
+      const cabecalho = parseHeader(resposta.subarray(deslocamento));
+      pacotes.push(cabecalho);
+      deslocamento += cabecalho.length;
+    }
+
+    expect(pacotes).toHaveLength(2);
+    expect(pacotes.every((pacote) => pacote.length <= 4096)).toBe(true);
+    expect(pacotes[0].end).toBe(false);
+    expect(pacotes[1].end).toBe(true);
   });
 
   test('LOGIN7 invalido envia ERROR e DONE e encerra a conexao', async () => {

@@ -2324,6 +2324,38 @@ class SqlTranslator {
       }
     }
 
+    // sp_tables: o mssql-jdbc traduz DatabaseMetaData.getTables() para
+    // "EXEC sp_tables @P0, @P1, @P2, @P3" dentro de sp_executesql. Sem este
+    // shim o validador procedural rejeita o EXEC e o getTables (usado pelo
+    // DBeaver e por ferramentas JDBC/ODBC) falha com erro procedural.
+    // O resultset precisa ter exatamente as 5 colunas que o driver renomeia.
+    if (/\bsp_tables\b/i.test(código)) {
+      const usaParametros = /@P0\b/i.test(sql);
+      const condicoes = usaParametros
+        ? [
+            '(@P0 IS NULL OR tabela_nome LIKE @P0)',
+            '(@P1 IS NULL OR esquema_nome LIKE @P1)',
+            '(@P2 IS NULL OR banco_nome LIKE @P2)',
+            "(@P3 IS NULL OR (tipo = 'U' AND instr(@P3, '''TABLE''') > 0) " +
+              "OR (tipo = 'V' AND instr(@P3, '''VIEW''') > 0))"
+          ]
+        : [];
+      const filtro = condicoes.length ? ` WHERE ${condicoes.join(' AND ')}` : '';
+      return (
+        'SELECT banco_nome AS [TABLE_QUALIFIER], esquema_nome AS [TABLE_OWNER], ' +
+        'tabela_nome AS [TABLE_NAME], tipo_desc AS [TABLE_TYPE], ' +
+        'CAST(NULL AS NVARCHAR(255)) AS [REMARKS] FROM (' +
+        'SELECT DB_NAME() AS banco_nome, s.name AS esquema_nome, ' +
+        "t.name AS tabela_nome, 'TABLE' AS tipo_desc, 'U' AS tipo " +
+        'FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id ' +
+        'WHERE t.is_ms_shipped = 0 UNION ALL ' +
+        'SELECT DB_NAME(), s.name, v.name, ' +
+        "'VIEW', 'V' FROM sys.views v " +
+        'JOIN sys.schemas s ON s.schema_id = v.schema_id WHERE v.is_ms_shipped = 0' +
+        `)${filtro} ORDER BY tabela_nome`
+      );
+    }
+
     // Shim sp_server_info: usado por OLE DB/ODBC para validar destino SQL Server.
     if (/\bsp_server_info\b/i.test(código)) {
       const mAttr = sql.match(/\bsp_server_info\s+(@\w+\s*=\s*)?(\d+)/i);

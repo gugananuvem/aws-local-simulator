@@ -37,6 +37,12 @@ const DEFAULT_PACKET_SIZE = 4096;
 const MIN_PACKET_SIZE = 512;
 const MAX_PACKET_SIZE = 32767;
 const MAX_PACKET_PAYLOAD = 0xFFFF - 8; // tamanho maximo cabeca UInt16BE menos o cabecalho
+// O driver JDBC (mssql-jdbc) envia o PacketSize pedido no LOGIN7 (normalmente
+// 8000), mas mantem o buffer em 4096 ate receber um ENVCHANGE de PACKET_SIZE.
+// Como nao anunciamos essa troca (o SqlClient rejeita o token se mal formado),
+// nunca podemos responder com pacotes maiores que o tamanho inicial do cliente:
+// qualquer pacote acima disso e rejeitado com "The TDS protocol stream is not valid".
+const MAX_OUTBOUND_PACKET_SIZE = DEFAULT_PACKET_SIZE;
 
 /**
  * O LOGINACK precisa anunciar a mesma versao que SERVERPROPERTY/@@VERSION.
@@ -359,8 +365,9 @@ class TdsServer {
     if (!socket || !socket.writable || !payload) return;
 
     const windowSize = Math.min(
-      Math.max(session.packetSize || DEFAULT_PACKET_SIZE, 512),
-      MAX_PACKET_SIZE
+      Math.max(session.packetSize || DEFAULT_PACKET_SIZE, MIN_PACKET_SIZE),
+      MAX_PACKET_SIZE,
+      MAX_OUTBOUND_PACKET_SIZE
     );
     const limit = Math.min(windowSize - 8, MAX_PACKET_PAYLOAD);
     const packets = [];
@@ -436,8 +443,6 @@ class TdsServer {
       ? login.tdsVersion
       : 0x74000004;
 
-    const { envChangeToken, ENVCHANGE } = require('./tds-tokens');
-    const packetSize = String(Math.min(Math.max(session.packetSize || 4096, 512), 32767));
     const loginTokens = [
       loginAckToken(serverName, { ...versaoLoginAck(), tdsVersion: negotiatedTdsVersion }),
       databaseEnvChangeToken('', session.dbName),
