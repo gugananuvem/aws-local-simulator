@@ -482,6 +482,8 @@ class PgServer {
           attnotnull: c.notnull ? 't' : 'f', atthasdef: c.dflt_value ? 't' : 'f', attisdropped: 'f',
           attidentity: '', attgenerated: '', attstattarget: -1, attcompression: '',
           typname: t.name, format_type: t.display, attdefault: c.dflt_value || null, description: null,
+          nspname: 'public', relname: cls.relname, current_database: state.dbName,
+          typtypmod: -1, typbasetype: 0, typtype: 'b', adsrc: null,
           table_cat: state.dbName, table_schem: 'public', table_name: cls.relname,
           column_name: c.name, data_type: t.jdbc, type_name: t.name, column_size: null,
           decimal_digits: null, nullable: c.notnull ? 0 : 1, is_nullable: c.notnull ? 'NO' : 'YES',
@@ -701,6 +703,19 @@ class PgServer {
       filters.push({ col: m[1], op: 'gt', val: m[2] });
     }
 
+    // LIKE / NOT LIKE
+    const likeRe = /(?:[a-z_][a-z0-9_]*\.)?([a-z_][a-z0-9_]*)\s+(?:not\s+)?like\s+(\$\d+|'[^']*')/g;
+    while ((m = likeRe.exec(lower)) !== null) {
+      let pat = m[2];
+      if (pat.startsWith('$')) {
+        const idx = parseInt(pat.slice(1), 10) - 1;
+        if (!params || params[idx] === undefined) continue;
+        pat = String(params[idx]);
+      } else pat = pat.replace(/^'|'$/g, '');
+      const re = new RegExp('^' + pat.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*').replace(/_/g, '.') + '$', 'i');
+      filters.push({ col: m[1], op: /not\s+like/.test(m[0]) ? 'notlike' : 'like', val: re });
+    }
+
     for (const f of filters) {
       if (!rows.length || !(f.col in rows[0])) continue;
       rows = rows.filter((r) => {
@@ -710,15 +725,24 @@ class PgServer {
         if (f.op === 'gt') return Number(v) > Number(f.val);
         if (f.op === 'in') return f.values.includes(v);
         if (f.op === 'notin') return !f.values.includes(v);
+        if (f.op === 'like') return f.val.test(v);
+        if (f.op === 'notlike') return !f.val.test(v);
         return true;
       });
     }
 
-    // colunas do SELECT
+    // colunas do SELECT (se o SELECT externo é *, usa a lista da subquery interna)
     const selM = sql.match(/^select\s+(.+?)\s+from\s+/is);
     let colNames = null;
     if (selM && !/\*/.test(selM[1])) {
       colNames = this._splitSelectItems(selM[1]).map((it) => this._selectItemName(it)).filter(Boolean);
+    }
+    if (!colNames || !colNames.length) {
+      // SELECT * FROM (SELECT ... FROM ...): extrai os itens da subquery
+      const inner = sql.match(/\bfrom\s*\(\s*select\s+([\s\S]+?)\s+from\b/i);
+      if (inner && !/\*/.test(inner[1])) {
+        colNames = this._splitSelectItems(inner[1]).map((it) => this._selectItemName(it)).filter(Boolean);
+      }
     }
     if (!colNames || !colNames.length) {
       colNames = rows.length ? Object.keys(rows[0]) : ['oid', 'name'];
