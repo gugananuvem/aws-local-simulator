@@ -13,14 +13,18 @@ const { ClusterManager } = require('./cluster-manager');
 const { DataApiHandler } = require('./data-api');
 const { RdsApiHandler } = require('./rds-api');
 const { RoutineService } = require('./routines');
+const { PgServer } = require('./pg-server');
 const LocalStore = require('../../utils/local-store');
+const { getInternalHost } = require('../../gateway/internal-host');
 
 class AuroraService {
   constructor(config) {
     this.config = config;
     this.name = 'aurora';
     this.port = config?.ports?.aurora || 4510;
+    this.pgPort = config?.ports?.['aurora-pg'] ?? 5432;
     this.server = null;
+    this.pgServer = null;
     this.dbEngine = null;
     this.clusterManager = null;
     this.routineService = null;
@@ -65,6 +69,15 @@ class AuroraService {
     this.server.routineService = this.routineService;
     await this.server.initialize();
 
+    // 4. PostgreSQL wire-protocol server (for DBeaver/psql/JDBC)
+    this.pgServer = new PgServer({
+      port: this.pgPort,
+      host: getInternalHost(),
+      dbEngine: this.dbEngine,
+      clusterManager: this.clusterManager,
+      logger
+    });
+
     logger.debug('Aurora Service inicializado');
   }
 
@@ -98,20 +111,25 @@ class AuroraService {
   async start() {
     if (this.isRunning) return;
     await this.server.start();
+    try {
+      await this.pgServer.start();
+    } catch (error) {
+      await this.server.stop();
+      throw error;
+    }
     this.isRunning = true;
   }
 
   async stop() {
     if (!this.isRunning) {
-      // Server may still be running; ensure it's stopped
-      if (this.server) {
-        await this.server.stop();
-      }
+      if (this.pgServer) await this.pgServer.stop();
+      if (this.server) await this.server.stop();
       this.isRunning = false;
       return;
     }
+    if (this.pgServer) await this.pgServer.stop();
     await this.server.stop();
-    // Close SQLite connections AFTER server stops to ensure all HTTP connections are terminated
+    // Close SQLite connections AFTER servers stop to ensure all connections are terminated
     if (this.dbEngine) {
       this.dbEngine.close();
     }
@@ -149,10 +167,13 @@ class AuroraService {
     return {
       running: this.isRunning,
       port: this.port,
+      pgPort: this.pgPort,
       endpoint: `http://localhost:${this.port}`,
+      pgEndpoint: `postgresql://localhost:${this.pgPort}`,
       clusters: this.clusterManager?.listClusters?.()?.length || 0,
       databases: this.dbEngine?.listDatabases?.()?.length || 0,
-      activeTransactions: this.dataApiHandler?.transactions?.size || 0
+      activeTransactions: this.dataApiHandler?.transactions?.size || 0,
+      pg: this.pgServer?.getStatus?.() || { running: false, port: this.pgPort }
     };
   }
 
@@ -162,7 +183,8 @@ class AuroraService {
       rdsApiHandler: this.rdsApiHandler,
       clusterManager: this.clusterManager,
       dbEngine: this.dbEngine,
-      routineService: this.routineService
+      routineService: this.routineService,
+      pgServer: this.pgServer
     };
   }
 

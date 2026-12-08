@@ -1,24 +1,14 @@
-const { getInternalHost } = require('../../gateway/internal-host');
 'use strict';
 
 /**
  * Aurora Server - HTTP server que roteia requisições para Data API ou RDS Management API.
- * 
- * Routing:
- * - x-amz-target header starting with "RDSDataService" → Data API Handler
- * - Body/query Action parameter → RDS Management API Handler
- * - Otherwise → HTTP 400
- * 
- * Admin endpoints:
- * - GET /__admin/health
- * - GET /__admin/clusters
- * - GET /__admin/databases
- * - POST /__admin/reset
+ * Também aceita conexões PostgreSQL wire protocol na mesma porta (detecção por primeiro pacote).
  */
 
 const express = require('express');
 const cors = require('cors');
 const logger = require('../../utils/logger');
+const { getInternalHost } = require('../../gateway/internal-host');
 const { successXml, errorXml } = require('./query-response');
 
 class AuroraServer {
