@@ -15,13 +15,37 @@
 
 class SqlTranslator {
   /**
-   * @param {string} engineMode - 'aurora-mysql' | 'aurora-postgresql'
+   * Normaliza o engine informado para um dos dois dialetos suportados.
+   * Engines padrão compatíveis com MySQL (mysql, mariadb) são tratados como
+   * 'aurora-mysql' e engines compatíveis com PostgreSQL (postgres) como
+   * 'aurora-postgresql'.
+   *
+   * @param {string} engine
+   * @returns {'aurora-mysql' | 'aurora-postgresql' | null}
+   */
+  static normalizeEngine(engine) {
+    switch (engine) {
+      case 'aurora-mysql':
+      case 'mysql':
+      case 'mariadb':
+        return 'aurora-mysql';
+      case 'aurora-postgresql':
+      case 'postgres':
+        return 'aurora-postgresql';
+      default:
+        return null;
+    }
+  }
+
+  /**
+   * @param {string} engineMode - 'aurora-mysql' | 'aurora-postgresql' | 'mysql' | 'mariadb' | 'postgres'
    */
   constructor(engineMode) {
-    if (engineMode !== 'aurora-mysql' && engineMode !== 'aurora-postgresql') {
-      throw new Error(`Invalid engineMode: ${engineMode}. Must be 'aurora-mysql' or 'aurora-postgresql'`);
+    const normalized = SqlTranslator.normalizeEngine(engineMode);
+    if (!normalized) {
+      throw new Error(`Invalid engineMode: ${engineMode}. Must be one of: aurora-mysql, aurora-postgresql, mysql, mariadb, postgres`);
     }
-    this.engineMode = engineMode;
+    this.engineMode = normalized;
   }
 
   /**

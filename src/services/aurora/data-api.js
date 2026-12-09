@@ -182,7 +182,7 @@ class DataApiHandler {
     }
 
     // 4. Determine engine mode
-    const engineMode = cluster.Engine; // 'aurora-mysql' or 'aurora-postgresql'
+    const engineMode = this._resolveEngineMode(cluster.Engine);
 
     // 5. Rotinas: parser próprio, sem passar pelo tradutor de SQL comum.
     const routineKind = this.routineService?.classify(sql) || null;
@@ -256,7 +256,7 @@ class DataApiHandler {
     }
 
     // 4. Rotinas no batch (CALL por parameter set; DDL/catálogo uma vez)
-    const engineMode = cluster.Engine;
+    const engineMode = this._resolveEngineMode(cluster.Engine);
     const routineKind = this.routineService?.classify(sql) || null;
     if (routineKind) {
       const updateResults = [];
@@ -443,6 +443,21 @@ class DataApiHandler {
     this.transactions.delete(transactionId);
 
     return { transactionStatus: 'Transaction Rolledback' };
+  }
+
+  /**
+   * Normaliza o engine do cluster para um dos dois dialetos suportados
+   * ('aurora-mysql' | 'aurora-postgresql'), de modo que engines padrão
+   * (mysql, mariadb, postgres) usem o tradutor/parser correto.
+   *
+   * @param {string} engine
+   * @returns {'aurora-mysql' | 'aurora-postgresql'}
+   */
+  _resolveEngineMode(engine) {
+    if (engine === 'aurora-postgresql' || engine === 'postgres') {
+      return 'aurora-postgresql';
+    }
+    return 'aurora-mysql';
   }
 
   /**

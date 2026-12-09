@@ -11,6 +11,13 @@ const fs = require('fs');
 const crypto = require('crypto');
 const logger = require('../../utils/logger');
 
+// Engines aceitos pelo simulador (Aurora + engines padrão suportados pelo
+// tradutor de dialeto MySQL/PostgreSQL).
+const ENGINE_TYPES = ['aurora-mysql', 'aurora-postgresql', 'mysql', 'mariadb', 'postgres'];
+
+// Engines cujo dialeto/master username seguem as regras do MySQL.
+const MYSQL_ENGINES = ['aurora-mysql', 'mysql', 'mariadb'];
+
 // Valid engine versions
 const VALID_ENGINE_VERSIONS = {
   'aurora-mysql': [
@@ -19,6 +26,22 @@ const VALID_ENGINE_VERSIONS = {
     '8.0.mysql_aurora.3.05.2'
   ],
   'aurora-postgresql': [
+    '13.12',
+    '14.9',
+    '15.4',
+    '16.1'
+  ],
+  'mysql': [
+    '5.7.44',
+    '8.0.34',
+    '8.0.35'
+  ],
+  'mariadb': [
+    '10.5.23',
+    '10.6.16',
+    '10.11.6'
+  ],
+  'postgres': [
     '13.12',
     '14.9',
     '15.4',
@@ -33,8 +56,34 @@ const INSTANCE_CLASS_PATTERN = /^db\..+$/;
 // Default ports by engine
 const DEFAULT_PORTS = {
   'aurora-mysql': 3306,
-  'aurora-postgresql': 5432
+  'aurora-postgresql': 5432,
+  'mysql': 3306,
+  'mariadb': 3306,
+  'postgres': 5432
 };
+
+// Expressão usada na constraint da tabela clusters.
+const ENGINE_CHECK = `CHECK(engine IN (${ENGINE_TYPES.map((engine) => `'${engine}'`).join(', ')}))`;
+
+// Colunas da tabela clusters (compartilhadas entre criação e migração).
+const CLUSTER_COLUMNS = `
+        db_cluster_identifier TEXT PRIMARY KEY,
+        db_cluster_arn TEXT UNIQUE NOT NULL,
+        engine TEXT NOT NULL ${ENGINE_CHECK},
+        engine_version TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'available',
+        endpoint TEXT,
+        reader_endpoint TEXT,
+        port INTEGER NOT NULL,
+        database_name TEXT,
+        master_username TEXT NOT NULL,
+        storage_encrypted INTEGER DEFAULT 0,
+        kms_key_id TEXT,
+        db_cluster_resource_id TEXT UNIQUE NOT NULL,
+        availability_zones TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      `;
 
 class ClusterManager {
   constructor(dataDir, store = null) {
@@ -69,24 +118,7 @@ class ClusterManager {
    */
   _createSchema() {
     this.metaDb.exec(`
-      CREATE TABLE IF NOT EXISTS clusters (
-        db_cluster_identifier TEXT PRIMARY KEY,
-        db_cluster_arn TEXT UNIQUE NOT NULL,
-        engine TEXT NOT NULL CHECK(engine IN ('aurora-mysql', 'aurora-postgresql')),
-        engine_version TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'available',
-        endpoint TEXT,
-        reader_endpoint TEXT,
-        port INTEGER NOT NULL,
-        database_name TEXT,
-        master_username TEXT NOT NULL,
-        storage_encrypted INTEGER DEFAULT 0,
-        kms_key_id TEXT,
-        db_cluster_resource_id TEXT UNIQUE NOT NULL,
-        availability_zones TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-      );
+      CREATE TABLE IF NOT EXISTS clusters (${CLUSTER_COLUMNS});
 
       CREATE TABLE IF NOT EXISTS instances (
         db_instance_identifier TEXT PRIMARY KEY,
@@ -111,6 +143,44 @@ class ClusterManager {
         PRIMARY KEY (name, cluster_identifier)
       );
     `);
+
+    this._migrateEngineConstraint();
+  }
+
+  /**
+   * Recria a tabela clusters quando a constraint de engine está desatualizada
+   * (ex.: bancos criados antes de suportar engines padrão como mysql/mariadb).
+   * @private
+   */
+  _migrateEngineConstraint() {
+    const row = this.metaDb
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'clusters'")
+      .get();
+    if (!row || !row.sql) return;
+
+    const upToDate = ENGINE_TYPES.every((engine) => row.sql.includes(`'${engine}'`));
+    if (upToDate) return;
+
+    logger.info('[Aurora ClusterManager] Migrating clusters table engine constraint');
+
+    // Desabilita FKs durante a reconstrução para não disparar violações ao
+    // remover a tabela referenciada por instances.
+    this.metaDb.pragma('foreign_keys = OFF');
+    try {
+      this.metaDb.exec(`
+        BEGIN;
+        CREATE TABLE clusters_migration (${CLUSTER_COLUMNS});
+        INSERT INTO clusters_migration SELECT * FROM clusters;
+        DROP TABLE clusters;
+        ALTER TABLE clusters_migration RENAME TO clusters;
+        COMMIT;
+      `);
+    } catch (err) {
+      this.metaDb.exec('ROLLBACK');
+      throw err;
+    } finally {
+      this.metaDb.pragma('foreign_keys = ON');
+    }
   }
 
   // ─── Cluster Operations ─────────────────────────────────────────────────────
@@ -138,8 +208,8 @@ class ClusterManager {
     this._validateIdentifier(DBClusterIdentifier, 'DBClusterIdentifier');
 
     // Validate engine
-    if (!['aurora-mysql', 'aurora-postgresql'].includes(Engine)) {
-      this._throwError('InvalidParameterValue', `Invalid engine: ${Engine}. Must be 'aurora-mysql' or 'aurora-postgresql'.`, 400);
+    if (!ENGINE_TYPES.includes(Engine)) {
+      this._throwError('InvalidParameterValue', `Invalid engine: ${Engine}. Must be one of: ${ENGINE_TYPES.join(', ')}.`, 400);
     }
 
     // Validate engine version
@@ -149,7 +219,7 @@ class ClusterManager {
     }
 
     // Validate master username
-    const maxUsernameLen = Engine === 'aurora-mysql' ? 16 : 63;
+    const maxUsernameLen = MYSQL_ENGINES.includes(Engine) ? 16 : 63;
     if (!MasterUsername || MasterUsername.length < 1 || MasterUsername.length > maxUsernameLen) {
       this._throwError('InvalidParameterValue', `MasterUsername must be 1-${maxUsernameLen} characters for ${Engine}.`, 400);
     }
